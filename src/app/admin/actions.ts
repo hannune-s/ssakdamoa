@@ -141,13 +141,15 @@ export async function fetchAdminAnalytics(pin: string) {
       .from('ssakdamoa_analytics')
       .select('*', { count: 'exact', head: true })
       .gte('visited_at', startOfTodayIso)
-      .neq('path', 'APP_INSTALL'),
+      .neq('path', 'APP_INSTALL')
+      .neq('path', 'FORM_DOWNLOAD'),
     supabaseAdmin
       .from('ssakdamoa_analytics')
       .select('*', { count: 'exact', head: true })
       .gte('visited_at', startOfTodayIso)
       .eq('is_instagram', true)
-      .neq('path', 'APP_INSTALL'),
+      .neq('path', 'APP_INSTALL')
+      .neq('path', 'FORM_DOWNLOAD'),
     supabaseAdmin
       .from('ssakdamoa_analytics')
       .select('*', { count: 'exact', head: true })
@@ -156,6 +158,7 @@ export async function fetchAdminAnalytics(pin: string) {
     supabaseAdmin
       .from('ssakdamoa_analytics')
       .select('*')
+      .neq('path', 'FORM_DOWNLOAD')
       .order('visited_at', { ascending: false })
       .limit(10)
   ]);
@@ -183,7 +186,8 @@ export async function resetTodayAnalytics(pin: string) {
   const { error } = await supabaseAdmin
     .from('ssakdamoa_analytics')
     .delete()
-    .gte('visited_at', startOfTodayIso);
+    .gte('visited_at', startOfTodayIso)
+    .neq('path', 'FORM_DOWNLOAD');
 
   if (error) return { error: error.message };
   revalidatePath('/admin', 'layout');
@@ -248,11 +252,48 @@ export async function fetchPublicTodayVisitorCount(): Promise<number> {
       .from('ssakdamoa_analytics')
       .select('*', { count: 'exact', head: true })
       .gte('visited_at', startOfTodayIso)
-      .neq('path', 'APP_INSTALL');
+      .neq('path', 'APP_INSTALL')
+      .neq('path', 'FORM_DOWNLOAD');
 
     return count || 0;
   } catch (e) {
     console.error('Failed to fetch public today visitor count', e);
     return 0;
   }
+}
+
+export async function fetchFormDownloadLogs(pin: string) {
+  const isPinValid = await verifyPin(pin);
+  if (!isPinValid) return { error: 'Unauthorized' };
+  if (!supabaseServiceKey) {
+    return { error: 'MissingKey', message: '서버 비밀키가 설정되지 않았습니다.' };
+  }
+
+  const supabaseAdmin = getAdminClient();
+  const { data, error } = await supabaseAdmin
+    .from('ssakdamoa_analytics')
+    .select('*')
+    .eq('path', 'FORM_DOWNLOAD')
+    .order('visited_at', { ascending: false })
+    .limit(50);
+
+  if (error) return { error: error.message };
+  return { logs: (data as any[]) || [] };
+}
+
+export async function resetFormDownloadCount(pin: string, formId: string) {
+  const isPinValid = await verifyPin(pin);
+  if (!isPinValid) return { error: 'Unauthorized' };
+  if (!supabaseServiceKey) {
+    return { error: 'MissingKey', message: '서버 비밀키가 설정되지 않았습니다.' };
+  }
+
+  const supabaseAdmin = getAdminClient();
+  const { error } = await (supabaseAdmin.from('ssakdamoa_forms') as any)
+    .update({ downloads: 0 })
+    .eq('id', formId);
+
+  if (error) return { error: error.message };
+  revalidatePath('/admin/forms');
+  return { success: true };
 }

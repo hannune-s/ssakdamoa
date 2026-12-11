@@ -1,6 +1,11 @@
 "use client";
 import { useEffect, useState } from 'react';
 import { supabase } from '@/lib/supabase';
+import {
+  fetchFormDownloadLogs,
+  resetFormDownloadCount,
+  deleteVisitRecord,
+} from '../actions';
 
 interface FormItem {
   id: string;
@@ -11,9 +16,20 @@ interface FormItem {
   created_at: string;
 }
 
+interface DownloadLogItem {
+  id: string;
+  visited_at: string;
+  referrer: string;
+  is_instagram: boolean;
+}
+
 export default function AdminForms() {
   const [forms, setForms] = useState<FormItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const [downloadLogs, setDownloadLogs] = useState<DownloadLogItem[]>([]);
+  const [logsLoading, setLogsLoading] = useState(true);
+  const [logPage, setLogPage] = useState(1);
+  const LOG_PAGE_SIZE = 5;
   
   // 폼 입력 상태
   const [title, setTitle] = useState('');
@@ -27,7 +43,67 @@ export default function AdminForms() {
 
   useEffect(() => {
     fetchForms();
+    loadDownloadLogs();
   }, []);
+
+  const loadDownloadLogs = async () => {
+    setLogsLoading(true);
+    try {
+      const pin = localStorage.getItem('admin_pin') || '';
+      if (!pin) return;
+      const res = await fetchFormDownloadLogs(pin);
+      if (!res.error && Array.isArray(res.logs)) {
+        setDownloadLogs(res.logs);
+      }
+    } catch (error) {
+      console.error('Error fetching download logs:', error);
+    } finally {
+      setLogsLoading(false);
+    }
+  };
+
+  const handleResetDownloads = async (form: FormItem) => {
+    if (!confirm(`'${form.title}' 다운로드 수를 0회로 초기화하시겠습니까?`)) return;
+    const pin = localStorage.getItem('admin_pin') || '';
+    const res = await resetFormDownloadCount(pin, form.id);
+    if (res.error) {
+      alert('초기화 실패: ' + res.error);
+      return;
+    }
+    fetchForms();
+  };
+
+  const handleDeleteLog = async (logId: string) => {
+    const pin = localStorage.getItem('admin_pin') || '';
+    setDownloadLogs((prev) => prev.filter((item) => item.id !== logId));
+    await deleteVisitRecord(pin, logId);
+    loadDownloadLogs();
+  };
+
+  const formatKstDateTime = (iso: string) => {
+    try {
+      const dt = new Date(iso);
+      return dt.toLocaleString('ko-KR', {
+        timeZone: 'Asia/Seoul',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+      });
+    } catch {
+      return iso;
+    }
+  };
+
+  const parseLogReferrer = (raw: string) => {
+    const match = (raw || '').match(/^\[([^\]]+)\]\s*(.*)$/);
+    if (match) {
+      return { device: match[1], formTitle: match[2] || '서식 다운로드' };
+    }
+    return { device: '-', formTitle: raw || '서식 다운로드' };
+  };
 
   const fetchForms = async () => {
     setLoading(true);
@@ -179,7 +255,12 @@ export default function AdminForms() {
   return (
     <div>
       <h1 className="text-2xl font-bold mb-2">실무 서식·양식함 관리</h1>
-      <p className="text-gray-500 mb-8">메인 페이지의 서식 리스트와 실시간으로 연동됩니다.</p>
+      <p className="text-gray-500 mb-6">
+        메인 페이지의 서식 리스트와 실시간으로 연동됩니다.{' '}
+        <span className="text-blue-600 font-semibold">
+          (관리자 브라우저 테스트 다운로드는 자동 제외 · 실제 고객 다운로드만 집계)
+        </span>
+      </p>
 
       {/* Upload & Edit Form */}
       <div className={`rounded-2xl shadow-sm border p-4 sm:p-6 mb-8 transition-colors ${editingId ? 'bg-blue-50 border-blue-200' : 'bg-white border-gray-100'}`}>
@@ -267,10 +348,19 @@ export default function AdminForms() {
                 <tr key={form.id} className={`border-t border-gray-100 hover:bg-gray-50 ${editingId === form.id ? 'bg-blue-50/50' : ''}`}>
                   <td className="px-6 py-4 font-semibold text-gray-800">{form.title}</td>
                   <td className="px-6 py-4 text-gray-500">{form.description}</td>
-                  <td className="px-6 py-4 text-center">
+                  <td className="px-6 py-4 text-center whitespace-nowrap">
                     <span className="inline-block bg-blue-50 text-blue-700 px-3 py-1 rounded-full font-bold">
                       {form.downloads}회
                     </span>
+                    {form.downloads > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => handleResetDownloads(form)}
+                        className="ml-2 text-xs font-semibold text-gray-400 hover:text-gray-700 underline"
+                      >
+                        초기화
+                      </button>
+                    )}
                   </td>
                   <td className="px-6 py-4 text-center whitespace-nowrap">
                     <button 
@@ -295,6 +385,101 @@ export default function AdminForms() {
               )}
             </tbody>
           </table>
+        </div>
+      </div>
+
+      {/* 최근 고객 다운로드 일시 로그 */}
+      <div className="bg-white rounded-2xl shadow-sm overflow-hidden border border-gray-100 mt-6">
+        <div className="px-4 sm:px-6 py-4 border-b border-gray-100 flex justify-between items-center gap-2">
+          <div className="flex items-center gap-2">
+            <h3 className="text-base sm:text-lg font-bold text-gray-900">최근 고객 다운로드 기록</h3>
+            <span className="text-xs font-semibold text-gray-400">{downloadLogs.length}건</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              fetchForms();
+              loadDownloadLogs();
+            }}
+            className="text-xs font-semibold text-gray-600 hover:text-gray-900 px-3 py-1.5 rounded-lg border border-gray-200 bg-gray-50 hover:bg-gray-100"
+          >
+            새로고침
+          </button>
+        </div>
+
+        <div className="p-4 sm:p-6">
+          {logsLoading ? (
+            <div className="py-6 text-center text-sm text-gray-400">불러오는 중...</div>
+          ) : downloadLogs.length === 0 ? (
+            <div className="py-8 text-center text-sm text-gray-400 border border-dashed border-gray-200 rounded-xl">
+              아직 기록된 고객 다운로드 내역이 없습니다. (적용 이후 실제 고객이 다운로드하면 일시와 기기가 기록됩니다)
+            </div>
+          ) : (() => {
+            const totalLogPages = Math.max(1, Math.ceil(downloadLogs.length / LOG_PAGE_SIZE));
+            const safeLogPage = Math.min(logPage, totalLogPages);
+            const pagedLogs = downloadLogs.slice(
+              (safeLogPage - 1) * LOG_PAGE_SIZE,
+              safeLogPage * LOG_PAGE_SIZE
+            );
+            return (
+              <div className="space-y-3">
+                <div className="divide-y divide-gray-100 border-t border-b border-gray-200">
+                  {pagedLogs.map((log) => {
+                    const { device, formTitle } = parseLogReferrer(log.referrer);
+                    return (
+                      <div
+                        key={log.id}
+                        className="py-3 flex items-center justify-between gap-3 text-sm"
+                      >
+                        <div className="flex items-center gap-3 flex-wrap min-w-0">
+                          <span className="text-xs font-mono font-semibold text-gray-500 whitespace-nowrap">
+                            {formatKstDateTime(log.visited_at)}
+                          </span>
+                          <span className="font-bold text-gray-900 truncate">{formTitle}</span>
+                          <span className="text-xs font-semibold px-2 py-0.5 rounded bg-gray-100 text-gray-600 whitespace-nowrap">
+                            {device}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteLog(log.id)}
+                          className="text-xs font-semibold text-gray-400 hover:text-red-600 shrink-0"
+                        >
+                          삭제
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {totalLogPages > 1 && (
+                  <div className="flex items-center justify-between pt-1">
+                    <span className="text-xs text-gray-400">
+                      {safeLogPage} / {totalLogPages} 페이지
+                    </span>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        disabled={safeLogPage <= 1}
+                        onClick={() => setLogPage((p) => Math.max(1, p - 1))}
+                        className="px-2.5 h-7 rounded-md text-xs font-semibold border border-gray-200 disabled:opacity-35"
+                      >
+                        이전
+                      </button>
+                      <button
+                        type="button"
+                        disabled={safeLogPage >= totalLogPages}
+                        onClick={() => setLogPage((p) => Math.min(totalLogPages, p + 1))}
+                        className="px-2.5 h-7 rounded-md text-xs font-semibold border border-gray-200 disabled:opacity-35"
+                      >
+                        다음
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
         </div>
       </div>
     </div>

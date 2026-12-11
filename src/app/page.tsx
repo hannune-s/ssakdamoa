@@ -466,24 +466,71 @@ export default function Home() {
     fetchForms();
   }, []);
 
-  const handleFormDownload = async (e: React.MouseEvent<HTMLButtonElement>, formId: string, url: string) => {
+  const handleFormDownload = async (
+    e: React.MouseEvent<HTMLButtonElement>,
+    formId: string,
+    url: string,
+    formTitle?: string
+  ) => {
     e.preventDefault();
     e.stopPropagation();
-    
-    // 1. 새 창이 아닌 '강제 파일 다운로드' 모드로 실행
+
+    // 1. 새 창이 아닌 '강제 파일 다운로드' 모드로 실행 (관리자 테스트 포함 누구나 정상 다운로드)
     const forceDownloadUrl = url + (url.includes('?') ? '&' : '?') + 'download=';
     const link = document.createElement('a');
     link.href = forceDownloadUrl;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
-    
-    // 2. 백그라운드에서 다운로드 수 증가 (실제 다운로드 버튼을 눌렀을 때만!)
+
+    // 2. 로컬호스트 · 봇 · 관리자 브라우저(로그인 이력 있음)는 고객 다운로드 통계에서 자동 제외
     try {
-      const { data } = await supabase.from('ssakdamoa_forms').select('downloads').eq('id', formId).single();
-      if (data) {
-        await supabase.from('ssakdamoa_forms').update({ downloads: data.downloads + 1 }).eq('id', formId);
+      const host = window.location.hostname;
+      if (
+        host === 'localhost' ||
+        host === '127.0.0.1' ||
+        host.startsWith('192.168.') ||
+        host.endsWith('.local')
+      ) {
+        return;
       }
+
+      const ua = navigator.userAgent.toLowerCase();
+      const isBot =
+        navigator.webdriver === true ||
+        /bot|crawler|spider|headless|vercel|lighthouse|prerender|phantomjs|slurp|facebookexternalhit|kakaotalk-scrap|yeti|googlebot|bingbot|daumoa/i.test(
+          ua
+        );
+      if (isBot) return;
+
+      if (localStorage.getItem('admin_pin')) return;
+
+      // 3. 실제 고객 다운로드만 카운트 증가 + 일시/기기 로그 기록
+      const isMobileDevice = /mobile|android|iphone|ipad|ipod/i.test(ua);
+      const platform = isMobileDevice ? 'Mobile Web' : 'PC Web';
+      const isInstagram = ua.includes('instagram');
+      const cleanTitle = (formTitle || '서식 다운로드').trim();
+
+      const { data } = await supabase
+        .from('ssakdamoa_forms')
+        .select('downloads')
+        .eq('id', formId)
+        .single();
+      if (data) {
+        await supabase
+          .from('ssakdamoa_forms')
+          .update({ downloads: (data.downloads || 0) + 1 })
+          .eq('id', formId);
+      }
+
+      await supabase.from('ssakdamoa_analytics').insert([
+        {
+          path: 'FORM_DOWNLOAD',
+          referrer: `[${platform}] ${cleanTitle}`,
+          is_instagram: isInstagram,
+          visited_at: new Date().toISOString(),
+        },
+      ]);
     } catch (err) {
       console.error('Failed to increment download count', err);
     }
@@ -694,7 +741,7 @@ export default function Home() {
                     <span className="text-xs text-blue-500 font-medium">{link.desc}</span>
                   </a>
                   <button
-                    onClick={(e) => handleFormDownload(e, link.id, link.url)}
+                    onClick={(e) => handleFormDownload(e, link.id, link.url, link.title)}
                     className="flex items-center justify-center bg-gray-50 border border-gray-200 hover:bg-blue-50 hover:text-blue-600 hover:border-blue-200 text-gray-500 w-11 h-11 rounded-xl transition-colors shrink-0"
                     title="파일 강제 다운로드"
                   >
